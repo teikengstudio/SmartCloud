@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+/.vs/
+/.artifacts/
+/artifacts/
+/Files/
+/core.zip
+*.user
+*.suo
+*.scup
+*.scup.sha256
+*.pfx

@@ -1,0 +1,106 @@
+name: SmartCloud release package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  package:
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - name: Determine package version
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          $version = '0.1.0-ci'
+          if ($env:GITHUB_EVENT_NAME -eq 'release') {
+            $number = '(?:0|[1-9][0-9]*)'
+            $identifier = '(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+            if ($env:RELEASE_TAG -cnotmatch "\Av$number\.$number\.$number(?:-$identifier(?:\.$identifier)*)?\z") {
+              throw 'Expected a release tag of the form vMAJOR.MINOR.PATCH[-prerelease].'
+            }
+            $version = $env:RELEASE_TAG.Substring(1)
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          # Release events supply the commit in the published tag; dispatch supplies the selected ref's commit.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish framework-dependent WinUI x64
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet publish client/winui/SmartCloud.Desktop.csproj -c Release -r win-x64 --self-contained false `
+            -p:Platform=x64 -p:DebugType=None -p:DebugSymbols=false -p:WindowsAppSDKSelfContained=false `
+            "/p:Version=$env:BUILD_VERSION" -o "$env:RUNNER_TEMP/scup-publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create SCUP and SHA-256 sidecar
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP scup-publish
+          foreach ($file in 'SmartCloud.exe', 'SmartCloud.dll', 'SmartCloud.pri', 'SmartCloud.runtimeconfig.json', 'SmartCloud.CrashWatcher.exe', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'Files-LICENSE-MIT.txt', 'Files-LICENSE-MPL.txt', 'GPL-3.0.txt', 'LGPL-3.0.txt', 'Runtime-NOTICES.txt') {
+            if (-not (Test-Path -LiteralPath (Join-Path $publish $file) -PathType Leaf)) {
+              throw "Publish output is missing $file."
+            }
+          }
+          $exe = Get-Item -LiteralPath (Join-Path $publish 'SmartCloud.exe')
+          if ($exe.VersionInfo.ProductVersion -cne $env:BUILD_VERSION) { throw 'Published EXE has the wrong product version.' }
+          foreach ($runtime in 'coreclr.dll', 'hostfxr.dll', 'Microsoft.UI.Xaml.dll', 'Microsoft.WindowsAppRuntime.dll') {
+            if (Test-Path -LiteralPath (Join-Path $publish $runtime)) { throw "Unexpected bundled runtime: $runtime" }
+          }
+          $assets = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/scup-assets"
+          $name = "SmartCloud-win-x64-v$env:BUILD_VERSION.scup"
+          $package = Join-Path $assets.FullName $name
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($publish, $package, 'Optimal', $false)
+          $sha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $name" | Set-Content -LiteralPath "$package.sha256" -Encoding ascii
+          "SCUP: $name; SHA-256: $sha256" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        # A workflow artifact in a public repo also redistributes the bundled SDK files.
+        if: github.event_name == 'release' && vars.WINDOWS_SDK_REDISTRIBUTION_APPROVED == 'true'
+        with:
+          name: scup-win-x64
+          path: ${{ runner.temp }}/scup-assets/
+          if-no-files-found: error
+          compression-level: 0
+
+  upload-release:
+    if: github.event_name == 'release' && vars.WINDOWS_SDK_REDISTRIBUTION_APPROVED == 'true'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: scup-win-x64
+          path: assets
+
+      - name: Attach assets to the published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        # GitHub's built-in source archives for this release use the same tag.
+        run: |
+          package="assets/SmartCloud-win-x64-${RELEASE_TAG}.scup"
+          gh release upload "$RELEASE_TAG" "$package" "$package.sha256" --repo "$GITHUB_REPOSITORY"

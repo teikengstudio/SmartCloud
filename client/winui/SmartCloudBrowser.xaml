@@ -1,0 +1,254 @@
+<!-- Copyright (c) Files Community. Licensed under the MIT License. -->
+<UserControl
+	x:Class="SmartCloud.Desktop.SmartCloudBrowser"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:cloud="using:SmartCloud.Desktop"
+	Loaded="Browser_Loaded">
+	<UserControl.Resources>
+		<Style x:Key="StatusBarButton" TargetType="Button">
+			<Setter Property="MinWidth" Value="28" />
+			<Setter Property="Height" Value="28" />
+			<Setter Property="Padding" Value="5,0" />
+			<Setter Property="BorderThickness" Value="0" />
+			<Setter Property="Background" Value="Transparent" />
+			<Setter Property="HorizontalContentAlignment" Value="Center" />
+			<Setter Property="VerticalContentAlignment" Value="Center" />
+		</Style>
+		<Style x:Key="StatusBarIcon" TargetType="FontIcon">
+			<Setter Property="FontSize" Value="16" />
+		</Style>
+		<DataTemplate x:Key="DriveTileTemplate" x:DataType="cloud:SmartCloudRow">
+			<Grid Width="228" Height="62" Padding="6,2" Background="Transparent" ColumnSpacing="10" ContextRequested="HomeRow_ContextRequested" DataContext="{x:Bind}" DoubleTapped="Row_DoubleTapped" AutomationProperties.Name="{x:Bind Label}">
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="38" />
+					<ColumnDefinition Width="*" />
+				</Grid.ColumnDefinitions>
+				<Grid><FontIcon FontSize="26" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="{x:Bind Glyph}" />
+					<FontIcon FontSize="26" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Glyph="{x:Bind Glyph}" Visibility="{x:Bind CurrentSubjectVisibility}" />
+				</Grid>
+				<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+					<TextBlock Text="{x:Bind Label}" FontWeight="{x:Bind DriveWeight}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Label}" />
+					<ProgressBar Height="4" Minimum="0" Maximum="100" Value="{x:Bind UsagePercent}" Visibility="{x:Bind UsageVisibility}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.Name="已用空间" />
+					<ProgressBar Height="4" Minimum="0" Maximum="100" Value="{x:Bind UsagePercent}" Visibility="{x:Bind ActiveUsageVisibility}" AutomationProperties.Name="当前科目已用空间" />
+					<Grid><TextBlock Text="{x:Bind Detail}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+						<TextBlock Text="{x:Bind Detail}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Visibility="{x:Bind CurrentSubjectVisibility}" TextTrimming="CharacterEllipsis" />
+					</Grid>
+				</StackPanel>
+			</Grid>
+		</DataTemplate>
+		<Style x:Key="FullRow" TargetType="ListViewItem">
+			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+		</Style>
+		<Style x:Key="SidebarItem" TargetType="ListViewItem" BasedOn="{StaticResource FullRow}">
+			<Setter Property="MinHeight" Value="28" />
+			<Setter Property="Padding" Value="10,2" />
+		</Style>
+		<Style x:Key="NavigationButton" TargetType="Button">
+			<Setter Property="Width" Value="32" />
+			<Setter Property="Height" Value="32" />
+			<Setter Property="Padding" Value="0" />
+			<Setter Property="Background" Value="Transparent" />
+			<Setter Property="BorderThickness" Value="0" />
+		</Style>
+		<ItemsPanelTemplate x:Key="DetailItemsPanel"><ItemsStackPanel Orientation="Vertical" /></ItemsPanelTemplate>
+		<ItemsPanelTemplate x:Key="TileItemsPanel"><ItemsWrapGrid Orientation="Horizontal" /></ItemsPanelTemplate>
+	</UserControl.Resources>
+	<UserControl.KeyboardAccelerators>
+		<KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="Back_Invoked" />
+		<KeyboardAccelerator Key="Right" Modifiers="Menu" Invoked="Forward_Invoked" />
+		<KeyboardAccelerator Key="Up" Modifiers="Menu" Invoked="Up_Invoked" />
+		<KeyboardAccelerator Key="F5" Invoked="Refresh_Invoked" />
+		<KeyboardAccelerator Key="N" Modifiers="Control" Invoked="NewWindow_Invoked" />
+		<KeyboardAccelerator Key="L" Modifiers="Control" Invoked="AddressEdit_Invoked" />
+		<KeyboardAccelerator Key="D" Modifiers="Menu" Invoked="AddressEdit_Invoked" />
+		<KeyboardAccelerator Key="F" Modifiers="Control" Invoked="Filter_Invoked" />
+		<KeyboardAccelerator Key="C" Modifiers="Control" Invoked="Copy_Invoked" />
+		<KeyboardAccelerator Key="X" Modifiers="Control" Invoked="Cut_Invoked" />
+		<KeyboardAccelerator Key="V" Modifiers="Control" Invoked="Paste_Invoked" />
+		<KeyboardAccelerator Key="Delete" Invoked="Delete_Invoked" />
+		<KeyboardAccelerator Key="A" Modifiers="Control" Invoked="SelectAll_Invoked" />
+		<KeyboardAccelerator Key="F2" Invoked="Rename_Invoked" />
+		<KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="Undo_Invoked" />
+		<KeyboardAccelerator Key="Y" Modifiers="Control" Invoked="Redo_Invoked" />
+		<KeyboardAccelerator Key="Enter" Modifiers="Menu" Invoked="Properties_Invoked" />
+	</UserControl.KeyboardAccelerators>
+	<Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+		<Grid.RowDefinitions>
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="Auto" />
+			<RowDefinition Height="*" />
+			<RowDefinition Height="Auto" />
+		</Grid.RowDefinitions>
+		<StackPanel Background="{ThemeResource LayerFillColorDefaultBrush}">
+			<Grid x:Name="QuickCaption" MinHeight="34">
+				<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition x:Name="CaptionInset" Width="0" /></Grid.ColumnDefinitions>
+				<StackPanel x:Name="QuickButtons" Orientation="Horizontal" Margin="8,0,6,0">
+					<Image Width="16" Height="16" Margin="0,0,4,0" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+						<Image.Source><SvgImageSource UriSource="ms-appx:///Assets/SmartCloud.svg" /></Image.Source>
+					</Image>
+				</StackPanel>
+				<Grid x:Name="TitleDragArea" Grid.Column="1" Background="Transparent">
+					<TextBlock x:Name="QuickTitle" Text="SmartCloud" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+				</Grid>
+			</Grid>
+			<StackPanel x:Name="RibbonTabs" Orientation="Horizontal" Padding="3,0" Spacing="2" />
+		</StackPanel>
+		<Grid Grid.Row="1" Padding="6,5" ColumnSpacing="4" BorderThickness="0,1,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition Width="Auto" />
+				<ColumnDefinition Width="Auto" />
+				<ColumnDefinition Width="Auto" />
+				<ColumnDefinition Width="*" />
+				<ColumnDefinition Width="Auto" />
+			</Grid.ColumnDefinitions>
+			<Button x:Name="BackButton" Style="{StaticResource NavigationButton}" AutomationProperties.Name="后退" Click="Back_Click" ToolTipService.ToolTip="后退 (Alt+←)"><SymbolIcon Symbol="Back" /></Button>
+			<Button x:Name="ForwardButton" Grid.Column="1" Style="{StaticResource NavigationButton}" AutomationProperties.Name="前进" Click="Forward_Click" ToolTipService.ToolTip="前进 (Alt+→)"><SymbolIcon Symbol="Forward" /></Button>
+			<Button x:Name="UpButton" Grid.Column="2" Style="{StaticResource NavigationButton}" AutomationProperties.Name="向上" Click="Up_Click" ToolTipService.ToolTip="向上 (Alt+↑)"><SymbolIcon Symbol="Up" /></Button>
+			<Grid Grid.Column="3" Background="{ThemeResource ControlFillColorDefaultBrush}" BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4">
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="Auto" />
+					<ColumnDefinition Width="*" />
+					<ColumnDefinition Width="Auto" />
+				</Grid.ColumnDefinitions>
+				<FontIcon x:Name="AddressIcon" Margin="8,0,2,0" FontSize="15" Glyph="&#xE7F4;" AutomationProperties.AccessibilityView="Raw" />
+				<Grid Grid.Column="1" Background="Transparent" Tapped="AddressStrip_Tapped" />
+				<BreadcrumbBar x:Name="Address" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,12,0" AutomationProperties.Name="地址栏" ItemClicked="Address_ItemClicked">
+					<BreadcrumbBar.ItemTemplate>
+						<DataTemplate x:DataType="cloud:SmartCloudCrumb">
+							<TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
+						</DataTemplate>
+					</BreadcrumbBar.ItemTemplate>
+				</BreadcrumbBar>
+				<TextBox x:Name="AddressEdit" Grid.Column="1" Visibility="Collapsed" AutomationProperties.Name="修改云盘路径" PlaceholderText="输入云盘路径" PreviewKeyDown="AddressEdit_KeyDown" />
+				<Button x:Name="RefreshButton" Grid.Column="2" Style="{StaticResource NavigationButton}" AutomationProperties.Name="刷新" Click="Refresh_Click" ToolTipService.ToolTip="刷新 (F5)"><SymbolIcon Symbol="Refresh" /></Button>
+			</Grid>
+			<AutoSuggestBox x:Name="LocationFilter" Grid.Column="4" Width="180" AutomationProperties.Name="搜索当前列表" PlaceholderText="搜索" QueryIcon="Find" TextChanged="Filter_TextChanged" PreviewKeyDown="Filter_KeyDown" />
+		</Grid>
+		<InfoBar x:Name="Notice" Grid.Row="2" IsClosable="True" Severity="Warning">
+			<InfoBar.ActionButton>
+				<Button x:Name="RetryButton" Click="Refresh_Click" Content="重试" />
+			</InfoBar.ActionButton>
+		</InfoBar>
+		<Grid Grid.Row="3" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+			<Grid.ColumnDefinitions>
+				<ColumnDefinition x:Name="NavigationPaneColumn" Width="204" />
+				<ColumnDefinition Width="*" />
+				<ColumnDefinition Width="Auto" />
+			</Grid.ColumnDefinitions>
+			<ScrollViewer x:Name="NavigationPane" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+				<StackPanel x:Name="ShortcutsPanel" Padding="2,4" AutomationProperties.Name="导航窗格" />
+			</ScrollViewer>
+			<ScrollViewer x:Name="HomeContent" Grid.Column="1" Padding="12,7,12,8" Background="Transparent" ContextRequested="HomeSurface_ContextRequested">
+				<StackPanel Spacing="4">
+					<Grid ColumnSpacing="8" MinHeight="24">
+						<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+						<TextBlock x:Name="AccountsHeading" Text="设备和驱动器" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+						<Border Grid.Column="1" Height="1" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+					</Grid>
+					<GridView x:Name="AccountsList" AutomationProperties.Name="设备和驱动器" ItemTemplate="{StaticResource DriveTileTemplate}" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" />
+					<TextBlock x:Name="HomeEmpty" Margin="6,6,0,10" Text="尚未添加教师云盘" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+					<Grid x:Name="SharedHeader" ColumnSpacing="8" MinHeight="24" Visibility="Collapsed">
+						<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+						<TextBlock x:Name="SharedHeading" Text="网络位置" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+						<Border Grid.Column="1" Height="1" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+					</Grid>
+					<GridView x:Name="SharedList" AutomationProperties.Name="网络位置" ItemTemplate="{StaticResource DriveTileTemplate}" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" Visibility="Collapsed" />
+				</StackPanel>
+			</ScrollViewer>
+			<Grid x:Name="FolderContent" Grid.Column="1" AllowDrop="True" DragOver="Folder_DragOver" Drop="Folder_Drop" Visibility="Collapsed">
+				<Grid.RowDefinitions>
+					<RowDefinition Height="Auto" />
+					<RowDefinition Height="Auto" />
+					<RowDefinition Height="*" />
+				</Grid.RowDefinitions>
+				<Grid x:Name="HeaderRow" Padding="10,5" ColumnSpacing="10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+					<Grid.ColumnDefinitions>
+						<ColumnDefinition Width="*" />
+						<ColumnDefinition Width="140" />
+						<ColumnDefinition Width="108" />
+						<ColumnDefinition Width="72" />
+					</Grid.ColumnDefinitions>
+					<Grid Grid.Column="0" ColumnSpacing="5">
+						<Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+						<CheckBox x:Name="SelectAllItems" MinWidth="0" Width="24" Padding="0" VerticalAlignment="Center" Click="SelectAllItems_Click" AutomationProperties.Name="选择或取消选择所有项目" />
+						<Button x:Name="NameColumn" Grid.Column="1" Tag="name" Click="SortColumn_Click" Content="名称" Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+					</Grid>
+					<Button x:Name="DateColumn" Grid.Column="1" Tag="date" Click="SortColumn_Click" Content="日期" Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+					<Button x:Name="TypeColumn" Grid.Column="2" Tag="type" Click="SortColumn_Click" Content="类型" Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+					<Button x:Name="SizeColumn" Grid.Column="3" Tag="size" Click="SortColumn_Click" Content="大小" Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" />
+				</Grid>
+				<Button x:Name="PastFilesButton" Grid.Row="1" Visibility="Collapsed" Margin="8,3,0,3" Padding="8,4" Background="Transparent" BorderThickness="0" Click="PastFiles_Click">
+					<StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8B7;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" /><TextBlock Text="以前打开过的文件" /></StackPanel>
+				</Button>
+				<GridView x:Name="FilesList" Grid.Row="2" AutomationProperties.Name="文件和文件夹" Background="Transparent" ContextRequested="FilesList_ContextRequested" ContainerContentChanging="FileItem_ContentChanging" KeyDown="List_KeyDown" SelectionChanged="FilesList_SelectionChanged" SelectionMode="Extended" IsMultiSelectCheckBoxEnabled="True" />
+			</Grid>
+			<Border x:Name="InfoPane" Grid.Column="2" Width="220" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Visibility="Collapsed">
+				<ScrollViewer VerticalScrollBarVisibility="Auto">
+					<StackPanel x:Name="InfoPaneContent" Padding="12" Spacing="8" AutomationProperties.Name="文件信息窗格" />
+				</ScrollViewer>
+			</Border>
+		</Grid>
+		<Border Grid.Row="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+		<StackPanel>
+			<ProgressBar x:Name="Progress" IsIndeterminate="True" Visibility="Collapsed" />
+			<Grid Padding="10,2,6,2" ColumnSpacing="4" AutomationProperties.Name="状态栏">
+				<Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+				<TextBlock x:Name="Status" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+				<TextBlock x:Name="SelectionStatus" Grid.Column="1" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+				<StackPanel x:Name="StatusLayoutButtons" Grid.Column="2" Orientation="Horizontal" Spacing="2" Visibility="Collapsed" />
+				<Button x:Name="TaskStatusButton" Grid.Column="3" Style="{StaticResource StatusBarButton}" AutomationProperties.Name="任务列表">
+					<StackPanel Orientation="Horizontal" Spacing="6">
+						<Ellipse x:Name="TaskHealthDot" Width="8" Height="8" VerticalAlignment="Center" />
+						<Grid MaxWidth="215" Height="24">
+							<TextBlock x:Name="TaskStatusText" FontSize="14" VerticalAlignment="Center" Text="任务列表" TextTrimming="CharacterEllipsis" />
+							<ProgressBar x:Name="TaskTransferBar" VerticalAlignment="Bottom" Height="2" Visibility="Collapsed" AutomationProperties.Name="传输进度" />
+						</Grid>
+					</StackPanel>
+					<Button.Flyout>
+					<Flyout Opening="Tasks_Opening">
+						<StackPanel Width="330" Spacing="6">
+							<TextBlock Text="本次会话的任务" FontWeight="SemiBold" />
+							<TextBlock x:Name="TasksEmpty" Text="暂无任务" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+							<ListView x:Name="TaskItems" MaxHeight="320" SelectionMode="None" AutomationProperties.Name="任务列表">
+								<ListView.ItemTemplate>
+									<DataTemplate>
+										<StackPanel Margin="0,4" Spacing="2">
+											<TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+											<TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+										</StackPanel>
+									</DataTemplate>
+								</ListView.ItemTemplate>
+							</ListView>
+						</StackPanel>
+					</Flyout>
+					</Button.Flyout>
+				</Button>
+				<Button x:Name="NoticeCenterButton" Grid.Column="4" Style="{StaticResource StatusBarButton}" AutomationProperties.Name="通知中心">
+					<FontIcon Style="{StaticResource StatusBarIcon}" Glyph="&#xE8BD;" />
+				</Button>
+			</Grid>
+			<Expander x:Name="DeveloperPanel" Header="诊断" HorizontalAlignment="Stretch" Visibility="Collapsed">
+				<ScrollViewer MaxHeight="136" VerticalScrollBarVisibility="Auto">
+					<TextBlock x:Name="Diagnostics" FontFamily="Consolas" IsTextSelectionEnabled="True" />
+				</ScrollViewer>
+			</Expander>
+		</StackPanel>
+		</Border>
+		<StackPanel x:Name="NoticeBannerHost" Grid.Row="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="10" MaxWidth="430" Spacing="6" />
+		<Grid x:Name="RibbonBand" Grid.Row="1" Grid.RowSpan="4" VerticalAlignment="Top" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Visibility="Collapsed">
+			<ScrollViewer x:Name="RibbonScroll" Visibility="Collapsed" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+				<StackPanel x:Name="RibbonGroups" Orientation="Horizontal" MinHeight="72" />
+			</ScrollViewer>
+			<CommandBar x:Name="CloudRibbon" HorizontalAlignment="Left" Padding="4,0" Background="{ThemeResource LayerFillColorDefaultBrush}" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="True" AutomationProperties.Name="SmartCloud 客户端" Visibility="Collapsed">
+			<AppBarButton Click="NewWindow_Click" Icon="NewWindow" Label="新建窗口" />
+			<AppBarButton x:Name="EnrollButton" Click="Enroll_Click" Icon="AddFriend" Label="登录其他账户" />
+			<AppBarButton Click="Settings_Click" Icon="Setting" Label="设置" />
+			<CommandBar.SecondaryCommands>
+				<AppBarToggleButton x:Name="DeveloperButton" Click="Developer_Click" Label="开发者模式" />
+			</CommandBar.SecondaryCommands>
+			</CommandBar>
+		</Grid>
+	</Grid>
+</UserControl>

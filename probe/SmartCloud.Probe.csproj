@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SmartCloud.Probe</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="Invoke-SmartCloudProbe.ps1" CopyToPublishDirectory="PreserveNewest" />
+    <ProjectReference Include="../SmartCloud.Protocol.csproj" />
+  </ItemGroup>
+</Project>

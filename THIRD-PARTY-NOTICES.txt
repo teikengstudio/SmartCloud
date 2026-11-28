@@ -1,0 +1,36 @@
+SmartCloud — copyright SmartCloud contributors
+
+The original SmartCloud code is licensed under the GNU Affero General Public
+License, version 3 or (at your option) any later version (AGPL-3.0-or-later).
+You may redistribute or modify it under those terms. It comes without any
+warranty. See LICENSE for the full terms. Third-party components retain their
+own licenses.
+
+Corresponding SmartCloud source, including build and packaging instructions:
+https://github.com/teikengstudio/SmartCloud
+For a published version, use the matching v<version> tag or its source archive
+on GitHub Releases: https://github.com/teikengstudio/SmartCloud/releases
+
+Files Community
+---------------
+Portions of the Windows browser UI are adapted from Files Community code;
+SmartCloud contributors modified these portions for the SmartCloud client
+in November 2026. Retained source notices identify Files contributions.
+Upstream: https://github.com/files-community/Files/tree/d06004dac0604c4cfdd8879181ed413fb4aaabb6
+MIT and MPL-2.0 notices are preserved in Files-LICENSE-MIT.txt and
+Files-LICENSE-MPL.txt. MIT-licensed portions retain the original MIT notice;
+any MPL-covered portions remain available under MPL-2.0. Where section 3.3
+permits secondary licensing, recipients may also use those portions under
+AGPL-3.0-or-later.
+
+ClassIsland.Shared and ClassIsland.Shared.IPC 2.1.2
+------------------------------------------------
+Copyright (c) 2024 HelloWRC. These unmodified libraries are distributed
+under LGPL-3.0-only. See LGPL-3.0.txt and GPL-3.0.txt. Source for this version:
+https://github.com/ClassIsland/ClassIsland/tree/d62329d093e146cf9d51758c82c8c9f6aa174b3b
+The libraries are separate DLLs beside SmartCloud.exe. With SmartCloud
+closed, you may replace them with interface-compatible modified builds in
+an unpacked local copy. You may modify and reverse engineer the combined
+work as needed to debug those library modifications under LGPL-3.0.
+
+See Runtime-NOTICES.txt for the remaining distributed dependencies.
