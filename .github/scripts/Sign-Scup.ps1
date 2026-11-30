@@ -65,9 +65,12 @@ try {
                     $added = $true
                 }
             }
-            $requireTimestamp = if (-not $BuildOnly) { @('/tw') }
             foreach ($executable in $executables) {
-                & $signTool.FullName verify /pa /all @requireTimestamp $executable
+                if ($BuildOnly) {
+                    & $signTool.FullName verify /pa /all $executable
+                } else {
+                    & $signTool.FullName verify /pa /all /tw $executable
+                }
                 if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed for $executable (exit $LASTEXITCODE)." }
             }
         } finally {
