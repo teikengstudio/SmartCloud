@@ -64,6 +64,7 @@ try {
                     $root.Add($publicCertificate)
                     $added = $true
                 }
+            }
             $requireTimestamp = if (-not $BuildOnly) { @('/tw') }
             foreach ($executable in $executables) {
                 & $signTool.FullName verify /pa /all @requireTimestamp $executable
