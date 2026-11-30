@@ -35,4 +35,7 @@
     <None Update="SmartCloud-StartupCheck.ps1" CopyToPublishDirectory="PreserveNewest" Condition="'$(WindowsAppSDKSelfContained)' != 'true'" />
     <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.txt;../../licenses/*.txt" Link="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SmartCloudUpdatePublicKey)' != ''">
+    <AssemblyMetadata Include="SmartCloudUpdatePublicKey" Value="$(SmartCloudUpdatePublicKey)" />
+  </ItemGroup>
 </Project>

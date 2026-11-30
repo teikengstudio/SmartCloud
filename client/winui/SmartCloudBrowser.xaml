@@ -19,7 +19,7 @@
 			<Setter Property="FontSize" Value="16" />
 		</Style>
 		<DataTemplate x:Key="DriveTileTemplate" x:DataType="cloud:SmartCloudRow">
-			<Grid Width="228" Height="62" Padding="6,2" Background="Transparent" ColumnSpacing="10" ContextRequested="HomeRow_ContextRequested" DataContext="{x:Bind}" DoubleTapped="Row_DoubleTapped" AutomationProperties.Name="{x:Bind Label}">
+			<Grid Height="62" Padding="6,2" Background="Transparent" ColumnSpacing="10" ContextRequested="HomeRow_ContextRequested" DataContext="{x:Bind}" DoubleTapped="Row_DoubleTapped" AutomationProperties.Name="{x:Bind Label}">
 				<Grid.ColumnDefinitions>
 					<ColumnDefinition Width="38" />
 					<ColumnDefinition Width="*" />
@@ -37,6 +37,14 @@
 				</StackPanel>
 			</Grid>
 		</DataTemplate>
+		<Style x:Key="DriveTileItem" TargetType="GridViewItem">
+			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+			<Setter Property="Padding" Value="0" />
+			<Setter Property="Margin" Value="2" />
+		</Style>
+		<ItemsPanelTemplate x:Key="DriveTilesPanel">
+			<ItemsWrapGrid Orientation="Horizontal" SizeChanged="DriveTiles_SizeChanged" />
+		</ItemsPanelTemplate>
 		<Style x:Key="FullRow" TargetType="ListViewItem">
 			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 		</Style>
@@ -74,6 +82,31 @@
 		<KeyboardAccelerator Key="Enter" Modifiers="Menu" Invoked="Properties_Invoked" />
 	</UserControl.KeyboardAccelerators>
 	<Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+		<VisualStateManager.VisualStateGroups>
+			<VisualStateGroup>
+				<VisualState x:Name="CompactBrowser">
+					<VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
+					<VisualState.Setters>
+						<Setter Target="NavigationPaneColumn.MaxWidth" Value="152" />
+						<Setter Target="LocationFilter.Width" Value="120" />
+						<Setter Target="DateColumnWidth.Width" Value="116" />
+						<Setter Target="TypeColumnWidth.Width" Value="78" />
+						<Setter Target="SizeColumnWidth.Width" Value="64" />
+						<Setter Target="TaskSummary.MaxWidth" Value="104" />
+						<Setter Target="NoticeBannerHost.MaxWidth" Value="320" />
+					</VisualState.Setters>
+				</VisualState>
+				<VisualState x:Name="MediumBrowser">
+					<VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="840" /></VisualState.StateTriggers>
+				</VisualState>
+				<VisualState x:Name="WideBrowser">
+					<VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="960" /></VisualState.StateTriggers>
+					<VisualState.Setters>
+						<Setter Target="DetailsSplit.DisplayMode" Value="Inline" />
+					</VisualState.Setters>
+				</VisualState>
+			</VisualStateGroup>
+		</VisualStateManager.VisualStateGroups>
 		<Grid.RowDefinitions>
 			<RowDefinition Height="Auto" />
 			<RowDefinition Height="Auto" />
@@ -131,30 +164,37 @@
 				<Button x:Name="RetryButton" Click="Refresh_Click" Content="重试" />
 			</InfoBar.ActionButton>
 		</InfoBar>
-		<Grid Grid.Row="3" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+		<SplitView x:Name="DetailsSplit" Grid.Row="3" PanePlacement="Right" DisplayMode="Overlay" OpenPaneLength="220" PaneBackground="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+			<SplitView.Pane>
+				<Border BorderThickness="1,0,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+					<ScrollViewer VerticalScrollBarVisibility="Auto">
+						<StackPanel x:Name="InfoPaneContent" Padding="12" Spacing="8" AutomationProperties.Name="文件信息窗格" />
+					</ScrollViewer>
+				</Border>
+			</SplitView.Pane>
+		<Grid Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
 			<Grid.ColumnDefinitions>
 				<ColumnDefinition x:Name="NavigationPaneColumn" Width="204" />
 				<ColumnDefinition Width="*" />
-				<ColumnDefinition Width="Auto" />
 			</Grid.ColumnDefinitions>
-			<ScrollViewer x:Name="NavigationPane" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+			<ScrollViewer x:Name="NavigationPane" SizeChanged="NavigationPane_SizeChanged" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
 				<StackPanel x:Name="ShortcutsPanel" Padding="2,4" AutomationProperties.Name="导航窗格" />
 			</ScrollViewer>
-			<ScrollViewer x:Name="HomeContent" Grid.Column="1" Padding="12,7,12,8" Background="Transparent" ContextRequested="HomeSurface_ContextRequested">
+			<ScrollViewer x:Name="HomeContent" Grid.Column="1" Padding="12,7,12,8" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" Background="Transparent" ContextRequested="HomeSurface_ContextRequested">
 				<StackPanel Spacing="4">
 					<Grid ColumnSpacing="8" MinHeight="24">
 						<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
 						<TextBlock x:Name="AccountsHeading" Text="设备和驱动器" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
 						<Border Grid.Column="1" Height="1" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 					</Grid>
-					<GridView x:Name="AccountsList" AutomationProperties.Name="设备和驱动器" ItemTemplate="{StaticResource DriveTileTemplate}" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" />
+					<GridView x:Name="AccountsList" AutomationProperties.Name="设备和驱动器" ItemsPanel="{StaticResource DriveTilesPanel}" ItemContainerStyle="{StaticResource DriveTileItem}" ItemTemplate="{StaticResource DriveTileTemplate}" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" />
 					<TextBlock x:Name="HomeEmpty" Margin="6,6,0,10" Text="尚未添加教师云盘" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 					<Grid x:Name="SharedHeader" ColumnSpacing="8" MinHeight="24" Visibility="Collapsed">
 						<Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
 						<TextBlock x:Name="SharedHeading" Text="网络位置" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
 						<Border Grid.Column="1" Height="1" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
 					</Grid>
-					<GridView x:Name="SharedList" AutomationProperties.Name="网络位置" ItemTemplate="{StaticResource DriveTileTemplate}" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" Visibility="Collapsed" />
+					<GridView x:Name="SharedList" AutomationProperties.Name="网络位置" ItemsPanel="{StaticResource DriveTilesPanel}" ItemContainerStyle="{StaticResource DriveTileItem}" ItemTemplate="{StaticResource DriveTileTemplate}" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" KeyDown="List_KeyDown" SelectionChanged="HomeSelection_Changed" Visibility="Collapsed" />
 				</StackPanel>
 			</ScrollViewer>
 			<Grid x:Name="FolderContent" Grid.Column="1" AllowDrop="True" DragOver="Folder_DragOver" Drop="Folder_Drop" Visibility="Collapsed">
@@ -166,9 +206,9 @@
 				<Grid x:Name="HeaderRow" Padding="10,5" ColumnSpacing="10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
 					<Grid.ColumnDefinitions>
 						<ColumnDefinition Width="*" />
-						<ColumnDefinition Width="140" />
-						<ColumnDefinition Width="108" />
-						<ColumnDefinition Width="72" />
+						<ColumnDefinition x:Name="DateColumnWidth" Width="140" />
+						<ColumnDefinition x:Name="TypeColumnWidth" Width="108" />
+						<ColumnDefinition x:Name="SizeColumnWidth" Width="72" />
 					</Grid.ColumnDefinitions>
 					<Grid Grid.Column="0" ColumnSpacing="5">
 						<Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -184,12 +224,8 @@
 				</Button>
 				<GridView x:Name="FilesList" Grid.Row="2" AutomationProperties.Name="文件和文件夹" Background="Transparent" ContextRequested="FilesList_ContextRequested" ContainerContentChanging="FileItem_ContentChanging" KeyDown="List_KeyDown" SelectionChanged="FilesList_SelectionChanged" SelectionMode="Extended" IsMultiSelectCheckBoxEnabled="True" />
 			</Grid>
-			<Border x:Name="InfoPane" Grid.Column="2" Width="220" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Visibility="Collapsed">
-				<ScrollViewer VerticalScrollBarVisibility="Auto">
-					<StackPanel x:Name="InfoPaneContent" Padding="12" Spacing="8" AutomationProperties.Name="文件信息窗格" />
-				</ScrollViewer>
-			</Border>
 		</Grid>
+		</SplitView>
 		<Border Grid.Row="4" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
 		<StackPanel>
 			<ProgressBar x:Name="Progress" IsIndeterminate="True" Visibility="Collapsed" />
@@ -201,7 +237,7 @@
 				<Button x:Name="TaskStatusButton" Grid.Column="3" Style="{StaticResource StatusBarButton}" AutomationProperties.Name="任务列表">
 					<StackPanel Orientation="Horizontal" Spacing="6">
 						<Ellipse x:Name="TaskHealthDot" Width="8" Height="8" VerticalAlignment="Center" />
-						<Grid MaxWidth="215" Height="24">
+						<Grid x:Name="TaskSummary" MaxWidth="215" Height="24">
 							<TextBlock x:Name="TaskStatusText" FontSize="14" VerticalAlignment="Center" Text="任务列表" TextTrimming="CharacterEllipsis" />
 							<ProgressBar x:Name="TaskTransferBar" VerticalAlignment="Bottom" Height="2" Visibility="Collapsed" AutomationProperties.Name="传输进度" />
 						</Grid>

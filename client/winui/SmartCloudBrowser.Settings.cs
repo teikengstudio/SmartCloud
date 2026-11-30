@@ -15,19 +15,21 @@ namespace SmartCloud.Desktop
     public sealed partial class SmartCloudBrowser
     {
         private async Task<ContentDialogResult> ShowDialogAsync(string title, UIElement content, string save, string? secondary = null,
-            string close = "Cancel", Action<ContentDialogButtonClickEventArgs>? validate = null)
+            string close = "Cancel", Action<ContentDialogButtonClickEventArgs>? validate = null,
+            ContentDialogButton defaultButton = ContentDialogButton.Primary)
         {
             if (_dialog is not null || _closed || XamlRoot is not { } root)
                 return ContentDialogResult.None;
             var dialog = new ContentDialog
             {
                 XamlRoot = root,
+                RequestedTheme = ActualTheme,
                 Title = L(title),
                 Content = content,
                 PrimaryButtonText = L(save),
                 SecondaryButtonText = secondary is null ? string.Empty : L(secondary),
                 CloseButtonText = L(close),
-                DefaultButton = ContentDialogButton.Primary,
+                DefaultButton = defaultButton,
             };
             if (validate is not null) dialog.PrimaryButtonClick += (_, args) => validate(args);
             _dialog = dialog;

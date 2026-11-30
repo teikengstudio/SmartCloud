@@ -273,6 +273,16 @@ namespace SmartCloud.Desktop
             public TextBlock? Size { get; } = size;
         }
 
+        private void DriveTiles_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            double width = Math.Floor(e.NewSize.Width);
+            if (width < 1 || width == Math.Floor(e.PreviousSize.Width))
+                return;
+            // Use the viewport, not the window width: sidebar and details both affect the tile grid.
+            double columns = Math.Max(1, Math.Floor(width / 228));
+            ((ItemsWrapGrid)sender).ItemWidth = Math.Min(280, Math.Floor(width / columns));
+        }
+
         private void FileItem_ContentChanging(ListViewBase sender, ContainerContentChangingEventArgs e)
         {
             if (e.ItemContainer.ContentTemplateRoot is not Border host)
@@ -390,9 +400,9 @@ namespace SmartCloud.Desktop
                     AddFileCell(root, name, 1);
                     if (layout == DetailsLayout)
                     {
-                        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
-                        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
-                        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
+                        root.ColumnDefinitions.Add(FileColumn(DateColumnWidth));
+                        root.ColumnDefinitions.Add(FileColumn(TypeColumnWidth));
+                        root.ColumnDefinitions.Add(FileColumn(SizeColumnWidth));
                         AddFileCell(root, date = FileText(), 2);
                         AddFileCell(root, type = FileText(), 3);
                         AddFileCell(root, size = FileText(), 4);
@@ -400,6 +410,14 @@ namespace SmartCloud.Desktop
                 }
             }
             return new(layout, root, image, fallback, name, type, date, size);
+        }
+
+        private static ColumnDefinition FileColumn(ColumnDefinition header)
+        {
+            var column = new ColumnDefinition();
+            BindingOperations.SetBinding(column, ColumnDefinition.WidthProperty,
+                new Binding { Source = header, Path = new PropertyPath(nameof(ColumnDefinition.Width)) });
+            return column;
         }
 
         private static TextBlock FileText(double fontSize = 14) => new()

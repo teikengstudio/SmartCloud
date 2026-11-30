@@ -140,6 +140,7 @@ public sealed partial class SmartCloudBrowser
         var dialog = new ContentDialog
         {
             XamlRoot = root,
+            RequestedTheme = ActualTheme,
             Title = $"{name} 属性",
             Content = tabs,
             CloseButtonText = "确定",

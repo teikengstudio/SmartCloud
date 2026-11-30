@@ -129,7 +129,12 @@ public sealed partial class SmartCloudBrowser
 
     private void NoteRecent(CloudFolder folder, SmartCloudCrumb[] trail, CloudEntry? entry)
     {
-        if (_connection is not { } connection || !IsSidebarAccountActive(connection, folder.AccountId) ||
+        if (!_closed && _connection is { } connection) NoteRecent(connection, folder, trail, entry);
+    }
+
+    internal static void NoteRecent(SmartCloudConnection connection, CloudFolder folder, SmartCloudCrumb[] trail, CloudEntry? entry)
+    {
+        if (!connection.Catalog.Accounts.Any(account => account.Id == folder.AccountId) ||
             !IsSidebarTrail(trail, folder) || entry is { IsFolder: true })
             return;
         var session = GetSidebarSession(connection);
@@ -199,6 +204,9 @@ public sealed partial class SmartCloudBrowser
             NoteRecent(target.Folder, target.Trail, null);
         }
     }
+
+    private void NavigationPane_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        ShortcutsPanel.Visibility = e.NewSize.Width > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     private void RenderShortcuts(IReadOnlyList<SmartCloudRow> accounts, IReadOnlyList<SmartCloudRow> shared)
     {
@@ -408,7 +416,7 @@ public sealed partial class SmartCloudBrowser
     private (Grid Row, Button Label) AddSidebarRow(StackPanel panel, object key, string text, string glyph, int depth,
         Func<Task> open, bool selected = false)
     {
-        var row = new Grid { Padding = new Thickness(Math.Min(depth, 6) * 12, 0, 0, 0), Background = selected ? SidebarCurrent : SidebarTransparent };
+        var row = new Grid { Padding = new Thickness(Math.Min(depth, 6) * 8, 0, 0, 0), Background = selected ? SidebarCurrent : SidebarTransparent };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         UIElement icon = glyph == FolderGlyph && ShellFileIcons.GetImage(string.Empty, folder: true) is { } shellIcon

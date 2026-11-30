@@ -88,7 +88,6 @@ namespace SmartCloud.Desktop
             _workspace.ConnectionChanged += Workspace_Changed;
             DesktopApp.Instance.SubjectChanged += LessonChanged;
             Workspace_Changed();
-            _browserReady.TrySetResult();
             if (_launch is { } request)
             {
                 await HandleLaunchAsync(request);
@@ -113,7 +112,6 @@ namespace SmartCloud.Desktop
                 return;
             _closed = true;
             DesktopApp.Instance.SubjectChanged -= LessonChanged;
-            _browserReady.TrySetResult();
             _stagedUpdate?.Dispose();
             DetachNotifications();
             _dialog?.Hide();

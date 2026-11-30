@@ -1,9 +1,11 @@
+using Microsoft.Win32.SafeHandles;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Pipes;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -17,6 +19,7 @@ internal static partial class DesktopUpdate
 {
     private const string Exe = "SmartCloud.exe";
     private const string Inventory = ".smartcloud-update-inventory";
+    private const string UpdateStorage = ".smartcloud-update";
     private const string ReadyVariable = "SMARTCLOUD_UPDATE_READY";
     private const string ReadyPipe = "SmartCloud.Update.";
     private const int MaxEntries = 4096;
@@ -27,15 +30,16 @@ internal static partial class DesktopUpdate
     private static readonly Regex Hex = new(@"\A[0-9a-fA-F]{64}\z", RegexOptions.CultureInvariant);
 
     private static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-    private static string Programs => Path.Combine(Local, "Programs");
-    private static string Root => Path.Combine(Programs, "SmartCloud");
+    private static string Storage(string root) => Path.Combine(root, UpdateStorage);
+    private static string Transaction(string root, string id) => Path.Combine(Storage(root), id);
     private static string Work => Path.Combine(Local, "SmartCloud.Update");
-    private static string Next(string id) => Path.Combine(Programs, $"SmartCloud.stage-{id}");
+    private static string Next(string root, string id) => Path.Combine(Transaction(root, id), "new");
     private static string Job(string id) => Path.Combine(Work, id);
 
     internal sealed class Staged : IDisposable
     {
-        internal Staged(string id, string inventoryHash) => (Id, InventoryHash) = (id, inventoryHash);
+        internal Staged(string root, string id, string inventoryHash) => (Root, Id, InventoryHash) = (root, id, inventoryHash);
+        internal string Root { get; }
         internal string Id { get; }
         internal string InventoryHash { get; }
         internal bool Released { get; set; }
@@ -46,33 +50,50 @@ internal static partial class DesktopUpdate
             {
                 if (Released) return;
                 Released = true;
-                DiscardVerifiedStage(Id, InventoryHash);
+                DiscardVerifiedStage(Root, Id, InventoryHash);
             }
         }
     }
 
     internal static bool IsScupPackage(string path) => Path.GetExtension(path.AsSpan()).Equals(".scup", StringComparison.OrdinalIgnoreCase);
 
-    internal static async Task<Staged?> StageAsync(string package, string? sha256, Func<string, Task<bool>> confirmHash, CancellationToken ct)
-    {
-        if (sha256 is null ? !IsScupPackage(package) : !Hex.IsMatch(sha256))
-            throw new IOException("Supply a SHA-256 pin (64 hexadecimal digits) or open a .scup package for manual comparison.");
+    internal static bool IsUpdateFailure(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        InvalidOperationException or ArgumentException or TimeoutException or System.ComponentModel.Win32Exception;
 
+    internal static void LogSilentUpdate(string message)
+    {
         try
         {
-            // Keep the same read-only handle through confirmation and staging so the displayed digest cannot go stale.
+            try { Console.Error.WriteLine(message); } catch (IOException) { }
+            using var identity = WindowsIdentity.GetCurrent();
+            RequireTrustedLocation(Local, identity.User!, allowRemovable: false);
+            EnsurePrivate(Work, identity.User!);
+            string path = Path.Combine(Work, "update.log");
+            if (Exists(path))
+            {
+                CheckLocalPath(path, directory: false);
+                if (new FileInfo(path).Length >= (256 << 10)) File.Delete(path);
+            }
+            File.AppendAllText(path, $"{DateTimeOffset.Now:O}  {message.Replace('\r', ' ').Replace('\n', ' ')}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (IsUpdateFailure(ex)) { }
+    }
+
+    internal static async Task<Staged?> StageAsync(string package, Func<PackageSignature, Task<bool>> confirmUntrusted, CancellationToken ct)
+    {
+        try
+        {
+            // Verify and extract from the same open handle, including across any user confirmation.
             using var source = await Task.Run(() => OpenPackage(package), ct);
             var buffer = new byte[64 * 1024];
-            byte[] actual = await Task.Run(() => Hash(source, buffer, ct), ct);
-            if (sha256 is null)
+            var (count, signature) = await Task.Run(() =>
             {
-                ct.ThrowIfCancellationRequested();
-                if (!await confirmHash(Convert.ToHexString(actual))) return null;
-            }
-            else if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(sha256), actual))
-                throw new InvalidDataException("The update package does not match the supplied SHA-256 pin.");
-
-            return await Task.Run(() => Stage(source, buffer, ct), ct);
+                var (entries, commentLength) = CheckZipDirectory(source);
+                return (entries, CheckSignature(source, commentLength, buffer, ct));
+            }, ct);
+            ct.ThrowIfCancellationRequested();
+            if (signature != PackageSignature.Verified && !await confirmUntrusted(signature)) return null;
+            return await Task.Run(() => Stage(source, buffer, count, ct), ct);
         }
         catch (Exception ex) when (ex is InvalidDataException or JsonException or BadImageFormatException or KeyNotFoundException)
         {
@@ -96,17 +117,17 @@ internal static partial class DesktopUpdate
         catch { source.Dispose(); throw; }
     }
 
-    private static Staged Stage(FileStream source, byte[] buffer, CancellationToken ct)
+    private static Staged Stage(FileStream source, byte[] buffer, int count, CancellationToken ct)
     {
         using var identity = WindowsIdentity.GetCurrent();
-        ValidateInstall(identity);
-        source.Position = 0;
-        int count = CheckZipDirectory(source);
+        using var pins = new DirectoryPins();
+        string root = ValidateInstall(identity, pins);
         source.Position = 0;
         using var zip = new ZipArchive(source, ZipArchiveMode.Read);
         if (zip.Entries.Count != count) throw new InvalidDataException("Inconsistent ZIP directory.");
         string id = Guid.NewGuid().ToString("N");
-        string target = Next(id);
+        string transaction = Transaction(root, id);
+        string target = Next(root, id);
         var items = new Dictionary<string, (string Name, ZipArchiveEntry? File, bool Explicit)>(Paths);
         long total = 0;
         foreach (var entry in zip.Entries)
@@ -116,7 +137,7 @@ internal static partial class DesktopUpdate
             bool directory = name.EndsWith('/');
             if (directory) name = name[..^1];
             var parts = name.Split('/');
-            if (parts.Length > 12 || parts.Any(p => !IsSafeName(p)) || Paths.Equals(parts[0], Inventory))
+            if (parts.Length > 12 || parts.Any(p => !IsSafeName(p)) || Paths.Equals(parts[0], Inventory) || Paths.Equals(parts[0], UpdateStorage))
                 throw new InvalidDataException("The ZIP contains an unsafe or reserved path.");
             string relative = string.Join('\\', parts);
             if (Path.Combine(target, relative).Length >= 248)
@@ -132,13 +153,17 @@ internal static partial class DesktopUpdate
                 Add(relative[..end], null, explicitlyNamed: false);
             Add(relative, directory ? null : entry, explicitlyNamed: true);
         }
-        if (items.Count > MaxEntries || new DriveInfo(Path.GetPathRoot(Programs)!).AvailableFreeSpace < total + (64L << 20))
+        if (items.Count > MaxEntries || new DriveInfo(Path.GetPathRoot(root)!).AvailableFreeSpace < total + (64L << 20))
             throw new IOException("The update has too many paths or the install volume has insufficient free space.");
 
         var made = new List<string>(items.Count + 1);
-        CreatePrivate(target, identity.User!);
+        EnsurePrivate(Storage(root), identity.User!);
+        pins.Add(Storage(root));
+        RequirePrivate(Storage(root), identity.User!);
+        CreatePrivate(transaction, identity.User!);
         try
         {
+            Directory.CreateDirectory(target);
             var inventory = new StringBuilder();
             foreach (var item in items.Values.Where(x => x.File is null).OrderBy(x => x.Name.Length))
             {
@@ -176,11 +201,12 @@ internal static partial class DesktopUpdate
                 output.Write(manifest);
                 output.Flush(flushToDisk: true);
             }
-            return new Staged(id, Convert.ToHexString(SHA256.HashData(manifest)));
+            return new Staged(root, id, Convert.ToHexString(SHA256.HashData(manifest)));
         }
         catch
         {
             DiscardCreated(target, made);
+            DiscardCreated(transaction, []);
             throw;
         }
 
@@ -201,7 +227,7 @@ internal static partial class DesktopUpdate
         !DeviceName.IsMatch(name.Split('.', 2)[0].TrimEnd());
 
     // Bound the central directory before ZipArchive materializes entry objects. This format needs neither ZIP64 nor split archives.
-    private static int CheckZipDirectory(FileStream source)
+    private static (int Entries, int CommentLength) CheckZipDirectory(FileStream source)
     {
         var end = new byte[(int)Math.Min(source.Length, 22 + ushort.MaxValue)];
         source.Position = source.Length - end.Length;
@@ -216,7 +242,7 @@ internal static partial class DesktopUpdate
             uint offset = BinaryPrimitives.ReadUInt32LittleEndian(header[16..]);
             if (BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) == 0 &&
                 BinaryPrimitives.ReadUInt16LittleEndian(header[8..]) == count && count is > 0 and <= MaxEntries &&
-                size <= (8 << 20) && (long)offset + size == source.Length - header.Length) return count;
+                size <= (8 << 20) && (long)offset + size == source.Length - header.Length) return (count, header.Length - 22);
             break;
         }
         throw new InvalidDataException("Invalid or oversized ZIP directory; split and ZIP64 archives are not supported.");
@@ -234,7 +260,7 @@ internal static partial class DesktopUpdate
         return hash.GetHashAndReset();
     }
 
-    private static void ValidateRuntime(string root)
+    private static void ValidateRuntime(string root, bool staged = true)
     {
         foreach (string name in new[] { Exe, "SmartCloud.dll", "SmartCloud.Core.dll", "SmartCloud.Protocol.dll", "SmartCloud.ClassIsland.dll",
             "SmartCloud.pri", "SmartCloud.deps.json", "SmartCloud.runtimeconfig.json", "Microsoft.WinUI.dll", "WinRT.Runtime.dll",
@@ -247,10 +273,13 @@ internal static partial class DesktopUpdate
             if (!metadata.IsAssembly || metadata.GetString(metadata.GetAssemblyDefinition().Name) != "SmartCloud")
                 throw new InvalidDataException("Unexpected desktop assembly identity.");
         }
-        foreach (string bundled in new[] { "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "System.Private.CoreLib.dll",
-            "System.Windows.Forms.dll", "Microsoft.UI.Xaml.dll", "Microsoft.WindowsAppRuntime.dll", "vcruntime140.dll", "vcruntime140_1.dll" })
-            if (File.Exists(Path.Combine(root, bundled)))
-                throw new InvalidDataException("The update must use the external desktop, Windows App and VC++ runtimes.");
+        if (staged)
+        {
+            foreach (string bundled in new[] { "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "System.Private.CoreLib.dll",
+                "System.Windows.Forms.dll", "Microsoft.UI.Xaml.dll", "Microsoft.WindowsAppRuntime.dll", "vcruntime140.dll", "vcruntime140_1.dll" })
+                if (File.Exists(Path.Combine(root, bundled)))
+                    throw new InvalidDataException("The update must use the external desktop, Windows App and VC++ runtimes.");
+        }
 
         using var config = ReadJson(root, "SmartCloud.runtimeconfig.json");
         var options = config.RootElement.GetProperty("runtimeOptions");
@@ -299,9 +328,10 @@ internal static partial class DesktopUpdate
             }
         }
         // Also check binaries declared outside deps.json, without demanding x64 from pure AnyCPU assemblies.
-        foreach (string path in Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly))
-            if (Path.GetExtension(path) is string ext && (Paths.Equals(ext, ".dll") || Paths.Equals(ext, ".exe")))
-                CheckPe(root, Path.GetFileName(path), native: Paths.Equals(ext, ".exe"));
+        if (staged)
+            foreach (string path in Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly))
+                if (Path.GetExtension(path) is string ext && (Paths.Equals(ext, ".dll") || Paths.Equals(ext, ".exe")))
+                    CheckPe(root, Path.GetFileName(path), native: Paths.Equals(ext, ".exe"));
     }
 
     private static void Required(string root, string relative)
@@ -329,34 +359,100 @@ internal static partial class DesktopUpdate
             throw new InvalidDataException($"Not an x64 or AnyCPU publish dependency: {relative}");
     }
 
-    private static void ValidateInstall(WindowsIdentity identity)
+    private static string? RunningRoot()
     {
-        if (Local.Length == 0 || !Paths.Equals(Environment.ProcessPath, Path.Combine(Root, Exe)) ||
-            !Paths.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), Root))
-            throw new InvalidOperationException("Updates require SmartCloud to run from %LOCALAPPDATA%\\Programs\\SmartCloud.");
-        if (identity.User is null || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        string root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        return Paths.Equals(Environment.ProcessPath, Path.Combine(root, Exe)) ? root : null;
+    }
+
+    private static string ValidateInstall(WindowsIdentity identity, DirectoryPins pins)
+    {
+        string root = RunningRoot() ?? throw new InvalidOperationException("Launch the unpackaged SmartCloud.exe from its install directory.");
+        if (identity.User is not { } user || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
             throw new InvalidOperationException("Run the per-user updater without elevation.");
-        CheckLocalPath(Root, directory: true);
-        if (new DriveInfo(Path.GetPathRoot(Root)!).DriveFormat != "NTFS")
-            throw new InvalidOperationException("Updates require a local NTFS install volume.");
-        RequireTrustedWriters(Local, identity.User);
-        RequireTrustedWriters(Programs, identity.User);
-        RequireTrustedWriters(Root, identity.User);
-        ValidateRuntime(Root);
-        if (Exists(Path.Combine(Work, "active.json")))
-            throw new InvalidOperationException($"An update transaction is still active or needs recovery. See {Path.Combine(Work, "active.json")}.");
+        RequireTrustedLocation(root, user, allowRemovable: true);
+        pins.Add(root);
+        string journal = Path.Combine(Storage(root), "active.json");
+        if (Exists(journal))
+            throw new InvalidOperationException($"An update transaction is still active or needs recovery. See {journal}.");
+        CheckLocalPath(Path.Combine(root, Exe), directory: false);
+        using var executable = PinPath(Path.Combine(root, Exe), directory: false);
+        ValidateRuntime(root, staged: false);
+        return root;
+    }
+
+    private static void RequireTrustedLocation(string path, SecurityIdentifier user, bool allowRemovable)
+    {
+        CheckLocalPath(path, directory: true);
+        string volume = Path.GetPathRoot(path)!;
+        var drive = new DriveInfo(volume);
+        if ((!allowRemovable && drive.DriveType != DriveType.Fixed) || drive.DriveFormat != "NTFS")
+            throw new IOException("Updates require an ordinary local NTFS volume.");
+        if (!allowRemovable) // The handoff can execute local code; unlike the portable install, it must not be shared.
+        {
+            RequireTrustedWriters(path, user);
+            for (string? parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
+                RequireTrustedWriters(parent, user, ancestor: true);
+        }
+    }
+
+    // Hold each normal directory open without write/delete sharing while operating below it.
+    // A plain attribute check alone is insufficient when the install inherits a shared ACL.
+    private sealed class DirectoryPins : IDisposable
+    {
+        private readonly Dictionary<string, SafeFileHandle> handles = new(Paths);
+
+        internal void Add(string path)
+        {
+            if (handles.ContainsKey(path)) return;
+            if (Path.GetDirectoryName(path) is { } parent) Add(parent);
+            handles.Add(path, PinPath(path, directory: true));
+        }
+
+        public void Dispose()
+        {
+            foreach (var handle in handles.Values) handle.Dispose();
+        }
+    }
+
+    private static SafeFileHandle PinPath(string path, bool directory)
+    {
+        const uint readDataAndAttributes = 0x81, shareRead = 1, openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
+        var handle = OpenUpdatePath(path, readDataAndAttributes, shareRead, IntPtr.Zero, openExisting, openReparsePoint | backupSemantics, IntPtr.Zero);
+        if (!handle.IsInvalid && ReadUpdatePathAttributes(handle, 9, out var data, 8) &&
+            (data.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0 &&
+            data.Attributes.HasFlag(FileAttributes.Directory) == directory) return handle;
+        handle.Dispose();
+        throw new IOException($"Unable to pin a plain update path: {path}");
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle OpenUpdatePath(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReadUpdatePathAttributes(SafeFileHandle handle, int infoClass, out PathAttributes result, uint size);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PathAttributes
+    {
+        internal FileAttributes Attributes;
+        internal uint ReparseTag;
     }
 
     private static void CheckLocalPath(string path, bool directory)
     {
         string? volume = Path.GetPathRoot(path);
-        if (volume is null || volume.Length != 3 || volume[1] != ':' || !Path.IsPathFullyQualified(path) ||
-            path.AsSpan(2).Contains(':') || new DriveInfo(volume).DriveType != DriveType.Fixed)
-            throw new IOException("The updater accepts only ordinary paths on local fixed drives.");
+        if (volume is null || volume.Length != 3 || !char.IsAsciiLetter(volume[0]) || volume[1] != ':' ||
+            !Path.IsPathFullyQualified(path) || path.AsSpan(2).Contains(':') ||
+            new DriveInfo(volume).DriveType is not (DriveType.Fixed or DriveType.Removable))
+            throw new IOException("The updater accepts only ordinary paths on local fixed or removable drives.");
         for (string? part = path; part is not null; part = Path.GetDirectoryName(part), directory = true)
         {
+            if (part[^1] is ' ' or '.') throw new IOException($"Not an ordinary Win32 path: {part}");
             var attrs = File.GetAttributes(part);
-            if ((attrs & FileAttributes.ReparsePoint) != 0 || attrs.HasFlag(FileAttributes.Directory) != directory)
+            if ((attrs & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0 || attrs.HasFlag(FileAttributes.Directory) != directory)
                 throw new IOException($"Not a plain {(directory ? "directory" : "file")}: {part}");
         }
     }
@@ -368,19 +464,34 @@ internal static partial class DesktopUpdate
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    private static void RequireTrustedWriters(string path, SecurityIdentifier user)
+    private static void RequireTrustedWriters(string path, SecurityIdentifier user, bool directory = true, bool ancestor = false, bool privateDirectory = false)
     {
-        var security = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        bool Trusted(IdentityReference? sid) => user.Equals(sid) || system.Equals(sid) || administrators.Equals(sid);
-        const FileSystemRights write = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+        const AccessControlSections sections = AccessControlSections.Owner | AccessControlSections.Access;
+        FileSystemSecurity security = directory ? new DirectoryInfo(path).GetAccessControl(sections) : new FileInfo(path).GetAccessControl(sections);
+        bool Trusted(IdentityReference? sid) => user.Equals(sid) || (!privateDirectory && (sid?.Value is
+            "S-1-5-18" or "S-1-5-32-544" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"));
+        FileSystemRights write = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
             FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | (FileSystemRights)0x50000000;
+        // Create-only access in an ancestor (e.g. C:\) does not give control of its existing children.
+        if (ancestor) write &= ~(FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories);
         var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
         if (rules.Count == 0 || !Trusted(security.GetOwner(typeof(SecurityIdentifier))) ||
-            rules.Cast<FileSystemAccessRule>().Any(rule => rule.AccessControlType == AccessControlType.Allow &&
-                (rule.FileSystemRights & write) != 0 && !Trusted(rule.IdentityReference)))
-            throw new IOException($"The update path can be modified by another user: {path}");
+            (privateDirectory && !security.AreAccessRulesProtected) || rules.Cast<FileSystemAccessRule>().Any(rule =>
+                rule.AccessControlType == AccessControlType.Allow && (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0 &&
+                (privateDirectory || (rule.FileSystemRights & write) != 0) && !Trusted(rule.IdentityReference)))
+            throw new IOException($"The update path does not have a trusted access list: {path}");
+    }
+
+    private static void RequirePrivate(string path, SecurityIdentifier user)
+    {
+        CheckLocalPath(path, directory: true);
+        RequireTrustedWriters(path, user, privateDirectory: true);
+    }
+
+    private static void EnsurePrivate(string path, SecurityIdentifier user)
+    {
+        if (!Exists(path)) CreatePrivate(path, user);
+        RequirePrivate(path, user);
     }
 
     private static void CreatePrivate(string path, SecurityIdentifier user)
@@ -392,6 +503,7 @@ internal static partial class DesktopUpdate
         security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         new DirectoryInfo(path).Create(security);
+        RequirePrivate(path, user);
     }
 
     internal static void Install(Staged staged, string[] restoreArgs)
@@ -404,17 +516,26 @@ internal static partial class DesktopUpdate
                 throw new InvalidOperationException("This update is not staged or has already been handed off.");
             string[] args = restoreArgs.ToArray();
             if (args.Any(arg => arg is null || arg.Contains('\0') ||
-                arg.Split('=', 2)[0].Equals("--update", StringComparison.OrdinalIgnoreCase) ||
-                arg.Split('=', 2)[0].Equals("--update-sha256", StringComparison.OrdinalIgnoreCase)))
+                arg.Split('=', 2)[0].Equals("--update", StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException("Restart arguments must not contain updater activation switches.", nameof(restoreArgs));
             string commandLine = string.Join(" ", args.Select(QuoteArgument));
             if (commandLine.Length > 16000) throw new ArgumentException("The restart arguments are too long.", nameof(restoreArgs));
             using var identity = WindowsIdentity.GetCurrent();
-            ValidateInstall(identity);
-            CheckLocalPath(Next(staged.Id), directory: true);
-            if (!Exists(Work)) CreatePrivate(Work, identity.User!);
-            CheckLocalPath(Work, directory: true);
-            RequireTrustedWriters(Work, identity.User!);
+            using var pins = new DirectoryPins();
+            string root = ValidateInstall(identity, pins);
+            if (!Paths.Equals(root, staged.Root)) throw new InvalidOperationException("This update belongs to a different install directory.");
+            pins.Add(Storage(root));
+            RequirePrivate(Storage(root), identity.User!);
+            RequirePrivate(Transaction(root, staged.Id), identity.User!);
+            CheckLocalPath(Next(root, staged.Id), directory: true);
+            string oldExeHash;
+            string installedExe = Path.Combine(root, Exe);
+            using (var pin = PinPath(installedExe, directory: false))
+            using (var file = File.OpenRead(installedExe))
+                oldExeHash = Convert.ToHexString(SHA256.HashData(file));
+            string local = Local;
+            RequireTrustedLocation(local, identity.User!, allowRemovable: false);
+            EnsurePrivate(Work, identity.User!);
             string job = Job(staged.Id);
             CreatePrivate(job, identity.User!);
             string script = Path.Combine(job, "worker.ps1");
@@ -442,7 +563,9 @@ internal static partial class DesktopUpdate
                 string plan = JsonSerializer.Serialize(new
                 {
                     staged.Id,
+                    OldExeHash = oldExeHash,
                     staged.InventoryHash,
+                    Root = root,
                     Sid = identity.User!.Value,
                     Pid = old.Id,
                     Born = old.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -503,9 +626,28 @@ internal static partial class DesktopUpdate
         if (token is null) return;
         Environment.SetEnvironmentVariable(ReadyVariable, null);
         if (token.Length != 97 || token[32] != ':' || !Guid.TryParseExact(token[..32], "N", out _) ||
-            !Hex.IsMatch(token[33..]) || !Paths.Equals(Environment.ProcessPath, Path.Combine(Root, Exe))) return;
+            !Hex.IsMatch(token[33..]) || RunningRoot() is not { } root) return;
         try
         {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } user || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return;
+            RequireTrustedLocation(root, user, allowRemovable: true);
+            using var pins = new DirectoryPins();
+            pins.Add(root);
+            string storage = Storage(root);
+            pins.Add(storage);
+            RequirePrivate(storage, user);
+            string journal = Path.Combine(storage, "active.json");
+            CheckLocalPath(journal, directory: false);
+            RequireTrustedWriters(journal, user, directory: false);
+            using (var stateFile = File.OpenRead(journal))
+            {
+                if (stateFile.Length > (32 << 10)) return;
+                using var state = JsonDocument.Parse(stateFile);
+                if (state.RootElement.GetProperty("Id").GetString() != token[..32] ||
+                    state.RootElement.GetProperty("Phase").GetString() != "AwaitingHealth" ||
+                    !Paths.Equals(state.RootElement.GetProperty("Install").GetString(), root)) return;
+            }
             using var pipe = new NamedPipeClientStream(".", ReadyPipe + token[..32], PipeDirection.Out, PipeOptions.CurrentUserOnly);
             pipe.Connect(1000);
             pipe.Write(Encoding.ASCII.GetBytes(token[33..]));
@@ -513,14 +655,23 @@ internal static partial class DesktopUpdate
         catch (IOException) { }
         catch (TimeoutException) { }
         catch (UnauthorizedAccessException) { }
+        catch (JsonException) { }
+        catch (InvalidOperationException) { }
+        catch (KeyNotFoundException) { }
     }
 
-    private static void DiscardVerifiedStage(string id, string expectedHash)
+    private static void DiscardVerifiedStage(string root, string id, string expectedHash)
     {
         if (!Guid.TryParseExact(id, "N", out _)) return;
-        string target = Next(id);
+        string target = Next(root, id);
         try
         {
+            using var identity = WindowsIdentity.GetCurrent();
+            CheckLocalPath(root, directory: true);
+            using var pins = new DirectoryPins();
+            pins.Add(Storage(root));
+            RequirePrivate(Storage(root), identity.User!);
+            RequirePrivate(Transaction(root, id), identity.User!);
             string inventory = Path.Combine(target, Inventory);
             CheckLocalPath(inventory, directory: false);
             if (new FileInfo(inventory).Length > (2 << 20)) return;
@@ -546,6 +697,7 @@ internal static partial class DesktopUpdate
             }
             created.Add(Inventory);
             DiscardCreated(target, created);
+            DiscardCreated(Transaction(root, id), []);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

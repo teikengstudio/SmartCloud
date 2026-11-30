@@ -22,11 +22,13 @@ internal sealed class QuickLessonWindow : Window
     private const int FileCount = 5;
     private const int ProgramColumns = DesktopOptions.DefaultQuickProgramSlots;
     private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+    private const string LaunchingLabel = "启动中...";
+    private const long AutoCloseMilliseconds = 3000;
     private static readonly SubclassProc WindowCommands = HandleWindowCommand;
     private readonly Guid _accountId;
     private readonly string _subject;
-    private readonly Func<LessonFile, Task> _open;
-    private readonly Action _closeWindow;
+    private readonly Func<LessonFile, IProgress<(long Received, long? Total)>, Task> _open;
+    private readonly Action<QuickLessonWindow> _closeWindow;
     private readonly Grid _latest = Columns(FileCount * 2);
     private readonly Grid _recent = Columns(FileCount * 2);
     private readonly Grid _programs = Columns(ProgramColumns * 2);
@@ -34,12 +36,18 @@ internal sealed class QuickLessonWindow : Window
     private readonly Button _usb = new() { IsEnabled = false };
     private readonly TextBlock _usbText = new() { Text = "打开U盘（未插入）" };
     private readonly Image _usbImage = AssetIcon("QuickUsb.svg");
+    private readonly Dictionary<(CloudFolder Folder, long Id), FileOpen> _opening = [];
+    private readonly HashSet<(string Target, string Arguments)> _launching = [];
     private readonly DispatcherQueueTimer _timer;
+    private readonly DispatcherQueueTimer _closeTimer;
+    private long _closeDeadline;
+    private MenuFlyout? _openUsbMenu;
     private DesktopOptions? _programOptions;
     private UsbDrive[] _drives = [];
-    private bool _closed, _opening, _checkingDrives;
+    private bool _closed, _checkingDrives;
 
-    internal QuickLessonWindow(string subject, CloudAccount account, Func<LessonFile, Task> open, Action openDrive, Action closeWindow)
+    internal QuickLessonWindow(string subject, CloudAccount account,
+        Func<LessonFile, IProgress<(long Received, long? Total)>, Task> open, Action openDrive, Action<QuickLessonWindow> closeWindow)
     {
         _subject = subject.Trim();
         _accountId = account.Id;
@@ -61,8 +69,8 @@ internal sealed class QuickLessonWindow : Window
             <Button xmlns='{{XamlNamespace}}' Content='打开我的云盘' Style='{StaticResource AccentButtonStyle}'
                     MinWidth='164' MinHeight='46' FontSize='16' FontWeight='SemiBold' />
             """);
-        openCloud.Click += (_, _) => openDrive();
-        var close = Command("关闭窗口", _closeWindow);
+        openCloud.Click += (_, _) => { openDrive(); CloseNow(); };
+        var close = Command("关闭窗口", CloseNow);
         close.VerticalAlignment = VerticalAlignment.Center;
         body.Children.Add(new StackPanel
         {
@@ -75,7 +83,7 @@ internal sealed class QuickLessonWindow : Window
         _usbImage.Opacity = 0.4;
         _usb.Content = Inline(_usbImage, _usbText);
         AutomationProperties.SetName(_usb, _usbText.Text);
-        _usb.Click += (_, _) => { if (_drives.Length == 1) Launch(_drives[0].Root); };
+        _usb.Click += (_, _) => { if (_drives.Length == 1) LaunchDrive(_drives[0]); };
         var hideText = new TextBlock { Text = "永远不再展示本窗口" };
         var hide = new Button { Content = Inline(AssetIcon("QuickHide.svg"), hideText), IsEnabled = _subject.Length != 0 };
         AutomationProperties.SetName(hide, hideText.Text);
@@ -106,14 +114,58 @@ internal sealed class QuickLessonWindow : Window
         _timer = DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(1);
         _timer.Tick += Poll;
+        _closeTimer = DispatcherQueue.CreateTimer();
+        _closeTimer.IsRepeating = false;
+        _closeTimer.Tick += AutoClose;
         Closed += (_, _) =>
         {
             _closed = true;
             _timer.Stop();
             _timer.Tick -= Poll;
+            StopAutoClose();
+            _closeTimer.Tick -= AutoClose;
+            _opening.Clear();
+            _launching.Clear();
+            _openUsbMenu = null;
         };
         _timer.Start();
         _ = RefreshUsbAsync();
+    }
+
+    private void StopAutoClose()
+    {
+        _closeDeadline = 0;
+        _closeTimer.Stop();
+    }
+
+    private void ArmAutoClose()
+    {
+        if (_closed || !AppWindow.IsVisible || _opening.Count != 0 || _launching.Count != 0 || _openUsbMenu is not null) return;
+        _closeDeadline = Environment.TickCount64 + AutoCloseMilliseconds;
+        _closeTimer.Interval = TimeSpan.FromMilliseconds(AutoCloseMilliseconds);
+        _closeTimer.Start();
+    }
+
+    private void AutoClose(DispatcherQueueTimer timer, object args)
+    {
+        if (_closed || _closeDeadline == 0) return;
+        // A tick queued before the last reset must not shorten the new grace period.
+        long remaining = _closeDeadline - Environment.TickCount64;
+        if (remaining > 0)
+        {
+            timer.Interval = TimeSpan.FromMilliseconds(remaining);
+            timer.Start();
+            return;
+        }
+        if (AppWindow.IsVisible) CloseNow();
+        else StopAutoClose();
+    }
+
+    private void CloseNow()
+    {
+        if (_closed) return;
+        StopAutoClose();
+        _closeWindow(this);
     }
 
     private void SizeWindow()
@@ -141,6 +193,7 @@ internal sealed class QuickLessonWindow : Window
 
     private async void Poll(DispatcherQueueTimer sender, object args)
     {
+        if (_closed) return;
         RefreshFiles();
         RefreshPrograms();
         await RefreshUsbAsync();
@@ -158,9 +211,10 @@ internal sealed class QuickLessonWindow : Window
         {
             var icon = new Image { Width = 36, Height = 36 };
             var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center };
+            var progress = new ProgressBar { Visibility = Visibility.Collapsed };
             var tile = new Button
             {
-                Content = new StackPanel { Spacing = 5, Children = { icon, name } },
+                Content = new StackPanel { Spacing = 5, Children = { icon, name, progress } },
                 Padding = new Thickness(6, 7, 6, 7),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -177,7 +231,7 @@ internal sealed class QuickLessonWindow : Window
         return Section(title, row);
     }
 
-    private static void UpdateFiles(Grid row, IReadOnlyList<LessonFile> files)
+    private void UpdateFiles(Grid row, IReadOnlyList<LessonFile> files)
     {
         row.Children[FileCount].Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         for (int i = 0; i < FileCount; i++)
@@ -185,6 +239,7 @@ internal sealed class QuickLessonWindow : Window
             var tile = (Button)row.Children[i];
             if (i >= files.Count)
             {
+                UpdateFileFeedback(tile, null);
                 tile.Tag = null;
                 tile.Visibility = Visibility.Collapsed;
                 continue;
@@ -197,26 +252,101 @@ internal sealed class QuickLessonWindow : Window
             tile.Visibility = Visibility.Visible;
             var content = (StackPanel)tile.Content;
             var label = (TextBlock)content.Children[1];
-            if (label.Text == file.Entry.Name) continue;
-            label.Text = file.Entry.Name;
-            ((Image)content.Children[0]).Source = ShellFileIcons.GetImage(label.Text, folder: false, large: true);
-            AutomationProperties.SetName(tile, label.Text);
-            ToolTipService.SetToolTip(tile, label.Text);
+            if (label.Text != file.Entry.Name)
+            {
+                label.Text = file.Entry.Name;
+                ((Image)content.Children[0]).Source = ShellFileIcons.GetImage(label.Text, folder: false, large: true);
+                AutomationProperties.SetName(tile, label.Text);
+                ToolTipService.SetToolTip(tile, label.Text);
+            }
+            UpdateFileFeedback(tile, file);
+        }
+    }
+
+    private static (CloudFolder Folder, long Id) FileKey(LessonFile file) => (file.Folder, file.Entry.Id);
+
+    private void UpdateFileFeedback(Button tile, LessonFile? file)
+    {
+        var operation = file is null ? null : _opening.GetValueOrDefault(FileKey(file));
+        tile.IsEnabled = operation is null;
+        var bar = (ProgressBar)((StackPanel)tile.Content).Children[2];
+        // Latest and Recent can contain different revisions of the same file.
+        if (operation is { Downloading: true } && operation.File.Entry == file?.Entry)
+        {
+            bar.IsIndeterminate = !operation.Percent.HasValue;
+            bar.Value = operation.Percent.GetValueOrDefault();
+            bar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            bar.Visibility = Visibility.Collapsed;
+            bar.IsIndeterminate = false;
+        }
+    }
+
+    private void RefreshFileFeedback((CloudFolder Folder, long Id) key)
+    {
+        UpdateRow(_latest);
+        UpdateRow(_recent);
+
+        void UpdateRow(Grid row)
+        {
+            for (int i = 0; i < FileCount; i++)
+            {
+                var tile = (Button)row.Children[i];
+                if (tile.Tag is LessonFile file && FileKey(file) == key) UpdateFileFeedback(tile, file);
+            }
         }
     }
 
     private async void OpenFile(object sender, RoutedEventArgs args)
     {
-        if (_closed || _opening || sender is not Button { Tag: LessonFile file }) return;
-        _opening = true;
+        if (_closed || sender is not Button { Tag: LessonFile file }) return;
+        var key = FileKey(file);
+        if (_opening.ContainsKey(key)) return;
+        var progress = new FileOpen(file, DispatcherQueue, UpdateDownload);
+        _opening.Add(key, progress);
+        StopAutoClose();
+        RefreshFileFeedback(key);
         try
         {
-            await _open(file);
+            await _open(file, progress);
             if (!_closed) RefreshFiles();
         }
-        catch (OperationCanceledException) { }
         catch (Exception ex) { ShowError("无法打开课件", ex); }
-        finally { _opening = false; }
+        finally
+        {
+            if (!_closed)
+            {
+                _opening.Remove(key);
+                RefreshFileFeedback(key);
+                ArmAutoClose();
+            }
+        }
+    }
+
+    private void UpdateDownload(FileOpen operation)
+    {
+        var key = FileKey(operation.File);
+        if (!_closed && _opening.GetValueOrDefault(key) == operation) RefreshFileFeedback(key);
+    }
+
+    private sealed class FileOpen(LessonFile file, DispatcherQueue dispatcher, Action<FileOpen> update)
+        : IProgress<(long Received, long? Total)>
+    {
+        internal LessonFile File { get; } = file;
+        internal bool Downloading { get; private set; }
+        internal double? Percent { get; private set; }
+
+        public void Report((long Received, long? Total) value)
+        {
+            dispatcher.TryEnqueue(() =>
+            {
+                Downloading = true;
+                Percent = value.Total is long total && total > 0 ? Math.Clamp(100d * value.Received / total, 0, 100) : null;
+                update(this);
+            });
+        }
     }
 
     private void RefreshPrograms()
@@ -260,7 +390,13 @@ internal sealed class QuickLessonWindow : Window
             AutomationProperties.SetName(button, name);
             ToolTipService.SetToolTip(button, available ? value : configured ? $"程序不存在：{path}"
                 : string.IsNullOrWhiteSpace(value) ? "在设置中配置快速启动" : "快速启动目标无效，请检查设置");
-            if (available) button.Click += (_, _) => LaunchProgram(target);
+            if (available)
+            {
+                var key = LaunchKey(target.Link?.AbsoluteUri ?? path!, target.Arguments, isLink: target.Link is not null);
+                button.Tag = key;
+                button.Click += (_, _) => LaunchProgram(target, key);
+                UpdateProgramFeedback(button);
+            }
 
             int index = i % ProgramColumns;
             if (index == 0) _programs.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -285,20 +421,39 @@ internal sealed class QuickLessonWindow : Window
         return Path.GetFileNameWithoutExtension(path);
     }
 
-    private void LaunchProgram(QuickLaunchTarget target)
+    private void LaunchProgram(QuickLaunchTarget target, (string Target, string Arguments) key)
     {
         if (target.Link is { } link)
         {
-            Launch(link.AbsoluteUri);
+            Launch(key, new ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true });
             return;
         }
         if (target.Executable is not { } path) return;
-        Launch(new ProcessStartInfo(path)
+        Launch(key, new ProcessStartInfo(path)
         {
             Arguments = target.Arguments,
             WorkingDirectory = Path.GetDirectoryName(path)!,
             UseShellExecute = false,
         });
+    }
+
+    private static (string Target, string Arguments) LaunchKey(string target, string arguments = "", bool isLink = false) =>
+        (isLink ? target : target.ToUpperInvariant(), arguments);
+
+    private void UpdateProgramFeedback(Button button)
+    {
+        if (button.Tag is not ValueTuple<string, string> key) return;
+        bool launching = _launching.Contains(key);
+        button.IsEnabled = !launching;
+        var text = (TextBlock)((Grid)button.Content).Children[1];
+        text.Text = launching ? LaunchingLabel : AutomationProperties.GetName(button);
+        AutomationProperties.SetItemStatus(button, launching ? LaunchingLabel : "");
+    }
+
+    private void RefreshLaunchFeedback()
+    {
+        foreach (Button button in _programs.Children) UpdateProgramFeedback(button);
+        UpdateUsbFeedback();
     }
 
     private static ImageSource? ProgramIcon(string path, bool custom)
@@ -336,30 +491,66 @@ internal sealed class QuickLessonWindow : Window
             _drives = drives;
             _usb.Flyout?.Hide();
             _usb.Flyout = null;
-            _usb.IsEnabled = drives.Length != 0;
-            _usbImage.Opacity = _usb.IsEnabled ? 1 : 0.4;
-            _usbText.Text = drives.Length switch
+            if (drives.Length >= 2)
             {
-                0 => "打开U盘（未插入）",
-                1 => $"打开U盘（{drives[0].Root[..2]}）",
-                _ => $"打开U盘（{drives.Length} 个）",
-            };
-            AutomationProperties.SetName(_usb, _usbText.Text);
-            ToolTipService.SetToolTip(_usb, drives.Length == 1 ? drives[0].Label : _usbText.Text);
-            if (drives.Length < 2) return;
-            var menu = new MenuFlyout();
-            foreach (var drive in drives)
-            {
-                var item = new MenuFlyoutItem { Text = drive.Label };
-                item.Click += (_, _) => Launch(drive.Root);
-                menu.Items.Add(item);
+                var menu = new MenuFlyout();
+                foreach (var drive in drives)
+                {
+                    var item = new MenuFlyoutItem { Text = drive.Label, Tag = drive };
+                    item.Click += (_, _) => LaunchDrive(drive);
+                    menu.Items.Add(item);
+                }
+                menu.Opening += (_, _) =>
+                {
+                    if (_closed) return;
+                    _openUsbMenu = menu;
+                    StopAutoClose();
+                };
+                menu.Closed += (_, _) =>
+                {
+                    if (_openUsbMenu != menu) return;
+                    _openUsbMenu = null;
+                    ArmAutoClose();
+                };
+                _usb.Flyout = menu;
             }
-            _usb.Flyout = menu;
+            UpdateUsbFeedback();
         }
         finally { _checkingDrives = false; }
     }
 
     private readonly record struct UsbDrive(string Root, string Label);
+
+    private void LaunchDrive(UsbDrive drive) =>
+        Launch(LaunchKey(drive.Root), new ProcessStartInfo(drive.Root) { UseShellExecute = true });
+
+    private void UpdateUsbFeedback()
+    {
+        string label = _drives.Length switch
+        {
+            0 => "打开U盘（未插入）",
+            1 => $"打开U盘（{_drives[0].Root[..2]}）",
+            _ => $"打开U盘（{_drives.Length} 个）",
+        };
+        bool launching = false;
+        if (_usb.Flyout is MenuFlyout menu)
+        {
+            foreach (MenuFlyoutItem item in menu.Items)
+            {
+                if (item.Tag is not UsbDrive drive) continue;
+                bool busy = _launching.Contains(LaunchKey(drive.Root));
+                item.IsEnabled = !busy;
+                item.Text = busy ? $"{drive.Label} · {LaunchingLabel}" : drive.Label;
+                launching |= busy;
+            }
+        }
+        else if (_drives.Length == 1) launching = _launching.Contains(LaunchKey(_drives[0].Root));
+        _usb.IsEnabled = _drives.Length > 1 || (_drives.Length == 1 && !launching);
+        _usbImage.Opacity = _drives.Length != 0 ? 1 : 0.4;
+        _usbText.Text = launching ? $"{label} · {LaunchingLabel}" : label;
+        AutomationProperties.SetName(_usb, _usbText.Text);
+        ToolTipService.SetToolTip(_usb, _drives.Length == 1 ? _drives[0].Label : label);
+    }
 
     private static UsbDrive[] FindUsbDrives()
     {
@@ -404,22 +595,36 @@ internal sealed class QuickLessonWindow : Window
             DesktopPreferences.Shared.Update(current => current.HiddenSubjects.Contains(_subject, StringComparer.OrdinalIgnoreCase)
                 ? current
                 : current with { HiddenSubjects = [.. current.HiddenSubjects, _subject] });
-            if (!_closed) _closeWindow();
+            CloseNow();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { ShowError("无法保存设置", ex); }
     }
 
-    private void Launch(string path) => Launch(new ProcessStartInfo(path) { UseShellExecute = true });
-
-    private void Launch(ProcessStartInfo startInfo)
+    private async void Launch((string Target, string Arguments) key, ProcessStartInfo startInfo)
     {
+        if (_closed || !_launching.Add(key)) return;
+        StopAutoClose();
+        RefreshLaunchFeedback();
         try
         {
-            using var process = Process.Start(startInfo);
+            // Give the launching label a chance to paint even if the shell returns immediately.
+            await Task.WhenAll(Task.Delay(150), Task.Run(() =>
+            {
+                using var process = Process.Start(startInfo);
+            }));
         }
         catch (Exception ex) when (ex is IOException or Win32Exception or UnauthorizedAccessException or ArgumentException)
         {
             ShowError("无法打开", ex);
+        }
+        finally
+        {
+            if (!_closed)
+            {
+                _launching.Remove(key);
+                RefreshLaunchFeedback();
+                ArmAutoClose();
+            }
         }
     }
 

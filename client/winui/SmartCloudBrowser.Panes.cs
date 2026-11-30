@@ -12,8 +12,7 @@ public sealed partial class SmartCloudBrowser
 
     private Task ToggleDetailsPaneAsync()
     {
-        bool show = InfoPane.Visibility != Visibility.Visible;
-        InfoPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        DetailsSplit.IsPaneOpen = !DetailsSplit.IsPaneOpen;
         _paneTitle = null;
         UpdateInfoPane();
         return Task.CompletedTask;
@@ -21,7 +20,7 @@ public sealed partial class SmartCloudBrowser
 
     private void UpdateInfoPane()
     {
-        if (InfoPane.Visibility != Visibility.Visible) return;
+        if (!DetailsSplit.IsPaneOpen) return;
         var row = ActiveRow;
         var title = InFolder ? _trail[^1].Label : L("ThisPC");
         if (_paneTitle == title && Equals(_paneRow, row)) return;
@@ -62,14 +61,8 @@ public sealed partial class SmartCloudBrowser
         if (await RunTaskAsync(connection, "Preview file", async (task, ct) =>
         {
             if (validateShortcut is not null) await validateShortcut(ct).ConfigureAwait(false);
-            // Listings have no age guarantee. Check the full entry in its original parent.
-            var rows = await connection.Content.RefreshAsync(folder, ct).ConfigureAwait(false);
-            if (!rows.Contains(entry)) throw new FileNotFoundException();
-            var path = await connection.Content.GetPreviewPathAsync(folder, entry, ct, TransferProgress(task, "下载", entry.Name, ct))
+            await OpenPreviewFileAsync(connection, folder, trail, entry, ct, TransferProgress(task, "下载", entry.Name, ct))
                 .ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            DesktopFileOpen.OpenOrReveal(path);
-            LessonFiles.NoteOpened(connection, folder, trail, entry, path);
         }, navigation.Token, retry: () =>
         {
             if (navigation == _navigation && connection == _connection)
@@ -79,6 +72,18 @@ public sealed partial class SmartCloudBrowser
             if (validateShortcut is not null) Navigate(trail, refresh: false);
             NoteRecent(folder, trail, entry);
         }
+    }
+
+    internal static async Task OpenPreviewFileAsync(SmartCloudConnection connection, CloudFolder folder, SmartCloudCrumb[] trail,
+        CloudEntry entry, CancellationToken ct, IProgress<(long Received, long? Total)>? progress)
+    {
+        // Listings have no age guarantee. Check the full entry in its original parent.
+        var rows = await connection.Content.RefreshAsync(folder, ct).ConfigureAwait(false);
+        if (!rows.Contains(entry)) throw new FileNotFoundException();
+        var path = await connection.Content.GetPreviewPathAsync(folder, entry, ct, progress).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        DesktopFileOpen.OpenOrReveal(path);
+        LessonFiles.NoteOpened(connection, folder, trail, entry, path);
     }
 
     private CloudAccount? PastFilesAccount() => _connection is { } connection && CurrentFolder is { FolderId: 0 } folder &&

@@ -195,6 +195,7 @@ public sealed partial class SmartCloudBrowser
         var dialog = new ContentDialog
         {
             XamlRoot = root,
+            RequestedTheme = ActualTheme,
             Title = "下载文件",
             Content = content,
             PrimaryButtonText = "快速下载",

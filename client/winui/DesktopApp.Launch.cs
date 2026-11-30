@@ -138,14 +138,8 @@ public sealed partial class DesktopApp
             return;
         }
         var previous = quickWindow;
-        QuickLessonWindow? windowToClose = null;
-        var window = new QuickLessonWindow(subject, account, file =>
-        {
-            var browser = OpenBrowser(connection, file.Trail);
-            return browser is null ? Task.CompletedTask : browser.PreviewWhenLoadedAsync(file);
-        }, () => OpenPersonalDrive(account.Id),
-            () => dispatcher!.TryEnqueue(() => { if (windowToClose is { } closing) CloseWindow(closing); }));
-        windowToClose = window;
+        var window = new QuickLessonWindow(subject, account, (file, progress) => OpenLessonFileAsync(connection, file, progress),
+            () => OpenPersonalDrive(account.Id), CloseWindow);
         quickWindow = window;
         quickAccount = account.Id;
         TrackWindow(window, () => { if (ReferenceEquals(quickWindow, window)) quickWindow = null; });
@@ -153,6 +147,27 @@ public sealed partial class DesktopApp
         if (previous is not null) CloseWindow(previous);
         if (stop is { } lifetime && LessonFiles.Latest(account.Id).Count == 0)
             _ = WarmQuickLessonAsync(connection, account, lifetime.Token);
+    }
+
+    private async Task OpenLessonFileAsync(SmartCloudConnection connection, LessonFile file,
+        IProgress<(long Received, long? Total)> progress)
+    {
+        if (quitting || stop is not { } lifetime || connection != SmartCloudWorkspace.Shared.Connection) return;
+        var token = lifetime.Token;
+        try
+        {
+            await connection.RunAsync(ct => SmartCloudBrowser.OpenPreviewFileAsync(connection, file.Folder, file.Trail,
+                file.Entry, ct, progress), token);
+            if (!token.IsCancellationRequested && connection == SmartCloudWorkspace.Shared.Connection)
+                SmartCloudBrowser.NoteRecent(connection, file.Folder, file.Trail, file.Entry);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested || connection != SmartCloudWorkspace.Shared.Connection) { }
+        catch (Exception ex)
+        {
+            connection.Record("Preview file", ex);
+            throw;
+        }
+        finally { connection.NotifyDataChanged(); }
     }
 
     private void OpenPersonalDrive(Guid accountId)

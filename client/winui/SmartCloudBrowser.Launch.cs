@@ -12,7 +12,6 @@ namespace SmartCloud.Desktop;
 public sealed partial class SmartCloudBrowser
 {
     private readonly DesktopLaunch? _launch;
-    private readonly TaskCompletionSource _browserReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DesktopUpdate.Staged? _stagedUpdate;
 
     private async Task HandleLaunchAsync(DesktopLaunch request)
@@ -24,8 +23,8 @@ public sealed partial class SmartCloudBrowser
         {
             try
             {
-                var staged = await DesktopUpdate.StageAsync(package, request.UpdateHash,
-                    sha256 => ConfirmUpdateHashAsync(package, sha256), _lifetime.Token);
+                var staged = await DesktopUpdate.StageAsync(package,
+                    signature => ConfirmUntrustedUpdateAsync(package, signature), _lifetime.Token);
                 if (staged is null) return;
                 if (_closed) { staged.Dispose(); return; }
                 _stagedUpdate?.Dispose();
@@ -47,23 +46,22 @@ public sealed partial class SmartCloudBrowser
         }
     }
 
-    private async Task<bool> ConfirmUpdateHashAsync(string package, string sha256)
+    private async Task<bool> ConfirmUntrustedUpdateAsync(string package, DesktopUpdate.PackageSignature signature)
     {
-        var explanation = new TextBlock
+        string reason = signature == DesktopUpdate.PackageSignature.Missing
+            ? "此更新包没有数字签名。"
+            : "无法用受信任的 SmartCloud 发布者密钥验证此更新包的数字签名。";
+        var content = new StackPanel
         {
-            Text = $"{package}\n\n请将下面的 SHA-256 与可信渠道发布的值比对。只有完全一致时才继续。",
-            TextWrapping = TextWrapping.Wrap,
+            Spacing = 12,
+            Children =
+            {
+                new InfoBar { Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = false, Title = reason },
+                new TextBlock { Text = "安装将替换并运行程序文件。只有在确认来源可信时才继续。", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = package, TextWrapping = TextWrapping.Wrap, FontSize = 12 },
+            },
         };
-        var hash = new TextBox
-        {
-            Header = "SHA-256",
-            Text = sha256,
-            IsReadOnly = true,
-            TextWrapping = TextWrapping.Wrap,
-            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas")
-        };
-        var form = new StackPanel { Spacing = 8, Children = { explanation, hash } };
-        return await ShowDialogAsync("核对更新包", form, "一致，继续") == ContentDialogResult.Primary;
+        return await ShowDialogAsync("无法验证更新包", content, "仍然继续", defaultButton: ContentDialogButton.Close) == ContentDialogResult.Primary;
     }
 
     private string[] RestoreLocation()
@@ -266,13 +264,5 @@ public sealed partial class SmartCloudBrowser
                 Notify(DesktopNoticeKind.Welcome, "欢迎", rule.Message, displayFor: TimeSpan.FromSeconds(15));
                 break;
             }
-    }
-
-    internal async Task PreviewWhenLoadedAsync(LessonFile file)
-    {
-        if (_closed) return;
-        await _browserReady.Task;
-        if (!_closed && _connection is { } connection && connection.Catalog.Accounts.Any(a => a.Id == file.Folder.AccountId))
-            await PreviewActivatedFileAsync(file.Folder, file.Trail, file.Entry);
     }
 }

@@ -7,7 +7,9 @@ global using System.Threading.Tasks;
 
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -42,11 +44,14 @@ public sealed partial class DesktopApp : Application
     {
         var request = DesktopLaunch.Parse(Environment.GetCommandLineArgs()[1..]);
         dispatcher = DispatcherQueue.GetForCurrentThread();
-        if (instance is not null) { DispatchLaunch(request); return; }
+        if (instance is not null) { RouteLaunch(request); return; }
 
         using var identity = WindowsIdentity.GetCurrent();
         using var process = Process.GetCurrentProcess();
-        string key = $"SmartCloud.Desktop.{identity.User!.Value}.{process.SessionId}";
+        // Two portable copies must not activate or update each other's installation.
+        var install = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory).ToUpperInvariant();
+        var scope = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(install)).AsSpan(0, 16));
+        string key = $"SmartCloud.Desktop.{identity.User!.Value}.{process.SessionId}.{scope}";
         var gate = new Mutex(initiallyOwned: true, $"Local\\{key}", out bool primary);
         if (!primary)
         {
@@ -61,7 +66,14 @@ public sealed partial class DesktopApp : Application
                 await pipe.WriteAsync(BitConverter.GetBytes(payload.Length), deadline.Token);
                 await pipe.WriteAsync(payload, deadline.Token);
             }
-            catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException) { }
+            catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException)
+            {
+                if (request.SilentUpdate)
+                {
+                    DesktopUpdate.LogSilentUpdate($"无法转发更新请求：{ex.Message}");
+                    Environment.ExitCode = 1;
+                }
+            }
             Exit();
             return;
         }
@@ -75,7 +87,7 @@ public sealed partial class DesktopApp : Application
         UpdateTray();
         DesktopTransferNotifications.Initialize();
         _ = MonitorLessonAsync(stop.Token);
-        DispatchLaunch(request);
+        RouteLaunch(request);
         dispatcher.TryEnqueue(() => DesktopUpdate.ConfirmStartup());
     }
 
@@ -153,6 +165,13 @@ public sealed partial class DesktopApp : Application
         if (!windows.TryGetValue(window, out var cleanup)) return;
         if (!quitting && windows.Count == 1)
         {
+            if (silentUpdatePreparing || silentUpdate is not null)
+            {
+                hiddenWindow = window;
+                window.AppWindow.Hide();
+                InstallSilentUpdateIfIdle();
+                return;
+            }
             if (!KeepResident) { Quit(); return; }
             hiddenWindow = window;
             window.AppWindow.Hide();
@@ -163,6 +182,7 @@ public sealed partial class DesktopApp : Application
         if (hiddenWindow == window) hiddenWindow = null;
         cleanup();
         window.Close();
+        if (!quitting) InstallSilentUpdateIfIdle();
     }
 
     private bool KeepResident => silentResident || SmartCloudWorkspace.Shared.KeepReady;
@@ -205,6 +225,8 @@ public sealed partial class DesktopApp : Application
         DesktopTransferNotifications.Dispose();
         SmartCloudWorkspace.Shared.SettingsChanged -= UpdateTray;
         stop?.Cancel();
+        silentUpdate?.Dispose();
+        silentUpdate = null;
         stop?.Dispose();
         lessonIpc.Dispose();
         RemoveTray();
@@ -237,7 +259,7 @@ public sealed partial class DesktopApp : Application
                     var data = new byte[size];
                     await pipe.ReadExactlyAsync(data, deadline.Token).ConfigureAwait(false);
                     if (JsonSerializer.Deserialize<DesktopLaunch>(data) is { } request)
-                        dispatcher!.TryEnqueue(() => DispatchLaunch(request));
+                        dispatcher!.TryEnqueue(() => RouteLaunch(request));
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
                 catch (JsonException) { }
